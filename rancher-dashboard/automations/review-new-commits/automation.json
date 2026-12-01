@@ -1,0 +1,26 @@
+{
+  "name": "review-new-commits",
+  "description": "Reviews new commits pushed to a pull request you already reviewed.",
+  "action": "script",
+  "timeoutSec": 1800,
+  "enabled": false,
+  "tz": "UTC",
+  "triggers": [
+    {
+      "type": "manual"
+    },
+    {
+      "type": "event",
+      "event": {
+        "source": "github",
+        "names": [
+          "pr.review-requested",
+          "pr.pushed"
+        ],
+        "repos": [],
+        "authors": [],
+        "condition": "!p.draft\n!p.roles.author\np.roles.requested || p.myReview?.state === 'DISMISSED'\np.newCommits"
+      }
+    }
+  ]
+}

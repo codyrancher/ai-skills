@@ -1,0 +1,26 @@
+{
+  "name": "review-when-ready",
+  "description": "Reviews ready pull requests from your team when your review is requested.",
+  "action": "script",
+  "timeoutSec": 1800,
+  "enabled": false,
+  "tz": "UTC",
+  "triggers": [
+    {
+      "type": "manual"
+    },
+    {
+      "type": "event",
+      "event": {
+        "source": "github",
+        "names": [
+          "pr.review-requested",
+          "pr.ready-for-review"
+        ],
+        "repos": [],
+        "authors": [],
+        "condition": "!p.draft\n!p.roles.author\np.roles.requested\n!p.roles.reviewer"
+      }
+    }
+  ]
+}

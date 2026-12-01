@@ -1,0 +1,202 @@
+{{#if leased}}# Tools: attach what you need, release what you do not
+
+This workspace holds the work and runs nothing. The checkout, the artifacts, your notes and the
+command-line tools (`git`, `gh`, `jq`, ImageMagick, `ffmpeg`, `kubectl`, `rg`) are here and cost
+nothing while you are thinking. Everything that costs something *while it is up* is a tool with
+a pod of its own, and you attach it when the work needs it:
+
+```bash
+tools                      # what is attached, and how long each lease has left
+tools start dev-server     # attach one: dev-server, browser, storybook, rancher, firefox, e2e
+tools stop dev-server      # give it back now
+tools renew dev-server     # another 90 minutes, for work that is not finished
+tools url dev-server       # where it answers
+tools logs dev-server      # the last 60 lines from its pod
+tools url rancher-master   # rancher/dashboard master, already built and served (shared)
+tools vpn [why]            # the lab's VPN, when there is one: up, or ask the person to log in and wait
+tools github [why]         # the shared browser signed in to GitHub, or ask the person to sign in and wait
+```
+
+## The tools
+
+| Tool | What it is | Roughly |
+|---|---|---|
+| `dev-server` | the dashboard compiled and served from this checkout, on `https://<its url>` | 2 GB, every core it can get |
+| `browser` | the shared Chromium, with the GitHub and Rancher logins already in it. Always there; nothing to attach | nothing |
+| `storybook` | the component gallery built from this checkout | 1–2 GB |
+| `rancher` | a Rancher of your own to point the work at, with its own embedded k3s, up in about two minutes | 2 GB |
+| `e2e` | somewhere to run the Cypress end-to-end tests: Cypress's browsers and libraries and a display, on this tree. Serves nothing; run commands in it with `e2e-shell` | a few GB while a spec runs |
+| `rancher-master` | rancher/dashboard's **master**, built and served in front of a Rancher, for everyone. Always there when installed; nothing to attach | nothing |
+
+`tools url <kind>` is the address to use from here and from the browser - a Service inside the
+cluster, not `localhost`. **Nothing is on `localhost` any more**: the dev server is not in this
+pod, so `curl https://localhost:8005` finds nothing and always will.
+
+## Master, already built: `rancher-master`
+
+**Do not build master to find out what master does.** `tools url rancher-master` is master's
+dashboard, served at `https://rancher-master.dev-extension.<ip>.sslip.io/dashboard/` in front of
+a real Rancher, and it follows master by itself: rancher/dashboard's CI publishes a build for
+every push, and this picks it up within minutes. Use it for "does this happen on master too?",
+"is this already fixed on master?" and the BEFORE panel of a master-vs-branch comparison - instead
+of checking master's files out over your own and waiting for the dev server to rebuild.
+
+```bash
+tools url rancher-master                                  # where it is
+curl -s "$CLAUDE_HARNESS_API/rancher-master" | jq .status # which commit it serves (status.current), master now (status.head)
+```
+
+Three things to know before you rely on it:
+
+- **Which master.** `status.current` is the commit being served. Master's build lands about 15
+  minutes after the push, so a commit from the last quarter of an hour is not in it yet - and a
+  person can hold it on an earlier build (`status.pin`) or pause it (`status.paused`) from the
+  Tools page. Name the commit in whatever you report ("on master at `c13add8`").
+- **Which Rancher.** Everything but `/dashboard/` is the Rancher it fronts (the `rancher` field),
+  not this workspace's - its own clusters, data and version. So it settles questions about the
+  dashboard's code; when the answer depends on this workspace's Rancher or data, swap master's
+  files in as the skill describes instead.
+- **Signing in.** It is that Rancher's own login, which is GitHub: press "Log in with GitHub" on
+  its login page and the shared browser's GitHub session does the rest. `rancher-login.mjs` does
+  not apply - its token is for this workspace's Rancher.
+
+It is shared, so do not hold or pause it yourself; if it says it is held, report against the
+commit it serves and say so.
+
+**Master as it was, for your browser alone.** It keeps the last twenty builds it fetched
+(`status.builds`, newest first). To look at one of them - the build nearest a PR's base, say - open
+`<pick><commit>` once in your own browser context (`pick` is in the same answer; run it through
+`browser-lease.sh <you> --`, which gives you a context of your own): from then on `/dashboard/` there
+serves that build, and nobody else's view moves. `<pick>` with no commit goes back. So a before and an
+after can be up at once - master's kept build in one context, the PR's on your dev server in another -
+without rebuilding anything. A commit that is not among the kept builds is served the current one.
+
+## The browser
+
+There is one Chromium for every workspace, in `dev-system`, and it already holds the GitHub
+login and can be signed in to Rancher (`node $WS/bin/rancher-login.mjs`). Nothing needs
+attaching or releasing, and `$CLAUDE_BROWSER_CDP` is already pointed at it - `browser.mjs`,
+`axtree.mjs`, `rancher-login.mjs` and `wait-for-sidecars` all use it without being told.
+
+**This workspace has a context of its own in it** - its own tabs and cookies, like a separate
+incognito window - which dev-api makes the first time a script here asks and closes, tabs and all,
+once nothing has used it for two hours. Every script above asks for it (`workspaceContext` in
+`cdp.mjs`), so you do not have to:
+
+- **Its tabs are this workspace's.** `browser.mjs`'s front tab is this workspace's front tab; other
+  workspaces' agents cannot land on it. Still close what you opened with `--new-tab`.
+- **Its cookies are this workspace's**, with one exception: the person's GitHub session is copied in
+  (and kept current), so uploads and the rancher-master login work without signing in. A Rancher
+  you sign in to or out of here is signed in or out here only.
+- **In a script of your own**, connect the same way: `const ctx = await workspaceContext(browser,
+  endpoint)` (from `$WS/cdp.mjs`) instead of `browser.contexts()[0]`, then `ctx.pages()`,
+  `ctx.newPage()`, `ctx.addInitScript()`, `ctx.addCookies()` as usual. `browser.contexts()` lists
+  every workspace's tabs under one context: do not drive those.
+
+If GitHub turns out to be signed out, run `tools github "why"`: the person is asked on the dashboard,
+signs in there, and the command waits for it.
+
+If a CDP call ever fails with a 500, the endpoint is being named rather than addressed: Chromium
+refuses a `Host` header that is not `localhost` or an IP. The scripts above resolve it for you;
+in a curl of your own, resolve it first (`getent hosts <host>`).
+
+### Writing your own browser script
+
+A CDP connection is an open websocket, and an open websocket keeps node alive. A script that
+connects, takes its screenshot and ends **without disconnecting does not exit**: it has finished,
+and the command hangs anyway until something kills it. Do not hand-roll the connection - the seed
+has the bracket for it:
+
+```js
+import { withBrowser } from '/workspaces/<this workspace>/bin/cdp.mjs';
+
+await withBrowser(async ({ page }) => {
+  await page.goto(url, { timeout: 30000 });          // always give goto a timeout
+  await page.screenshot({ path: `${ WS }/artifacts/scratch/p.png` });
+});
+```
+
+It resolves the endpoint, opens a page, and closes the page and the connection whatever your body
+does - and it exits with a message if the whole thing is still running after a hundred seconds,
+rather than being moved to the background and stopped half an hour later.
+
+And point it at a dev server that is actually up: `tools` says `ready` when it is, and a `goto`
+against one that is still compiling blocks for as long as the compile takes.
+
+## End-to-end tests: the `e2e` runner
+
+This pod has no display and none of the libraries Cypress's browsers need, and it is not where they
+go: do not install Xvfb or Chrome here, and do not unpack them into a scratchpad. A process started
+in the background of a command here dies when the command ends, and nothing here reaps what exits,
+so a run that seems to work leaves zombies and a dead display behind it. Attach the runner instead:
+
+```bash
+tools start e2e            # Cypress's browsers (Chrome, Firefox, Edge) and Xvfb on :99, on this tree
+tools                      # until it says ready (it checks the Cypress binary first)
+e2e-shell 'yarn cy:run --spec "cypress/e2e/tests/pages/explorer2/**"'
+tools stop e2e             # when the run is done
+```
+
+- **`e2e-shell '<command>'` is `dev-shell` for the runner**: it runs from your current directory in
+  this tree, as the tree's owner, with this workspace's `.env`, `DISPLAY=:99` and the shared Cypress
+  binary cache. Give it as a command of its own - not after `cd` or `&&` - because it runs from the
+  agent pod; anywhere else it says so and stops.
+- **Point the tests at something.** `TEST_BASE_URL` is what Cypress drives: `tools url dev-server` or
+  `tools url rancher` print addresses the runner can reach (it is in the cluster, like the browser).
+- **What a run writes lands in the tree** - screenshots, videos, reports - so it is here the moment
+  the command returns, and evidence goes under the workspace's `artifacts/` as usual.
+- **A background job in the runner outlives its command only when detached**:
+  `e2e-shell 'setsid nohup yarn cy:run ... > /tmp/run.log 2>&1 < /dev/null &'`, then read the log with
+  another `e2e-shell`. Exited processes are reaped; a Cypress that hangs is ended by `tools stop e2e`.
+- **Two runners at most, across every workspace.** A third `tools start e2e` is refused with who holds
+  the two; say so in your report rather than waiting in a loop.
+
+## The harness API: `harness`
+
+The in-cluster API's everyday calls, without reading its 110 KB OpenAPI first. JSON out, for jq:
+
+```bash
+harness pr <n> meta threads      # the PR as the harness holds it: only the fields named (files carry the patches)
+harness pr <n> ci                # its CI as a verdict: each red check's failing assertion, and the known flake it is
+harness pr <n> rerun --flakes    # rerun the failed jobs (--flakes: only the known flakes)
+harness pr <n> scope             # whether anything changed since the last review
+harness flakes                   # the known flaky tests, the registry the review panel reads too
+harness lab                      # the VPN, the lab's shared instances, and which answer now: ask before you try one
+harness routes reply             # every route matching a word, one line each
+```
+
+`--repo owner/name` for a PR outside this workspace's repository.
+
+## What you are expected to do
+
+- **Attach late.** Read the issue, read the code, make the change. A dev server is only needed
+  when you are about to *look* at something.
+- **Release as soon as you are done looking.** `tools stop dev-server` the moment the screenshot
+  is taken or the reproduction is recorded. It costs you one command and takes two gigabytes off
+  the node.
+- **Release before you report.** By the time you write your summary, `tools` should say nothing
+  is attached unless you say in the summary why something still is.
+- **Renew rather than hoard.** A lease is 90 minutes. If the work is genuinely still going,
+  `tools renew` is one command; leaving four tools attached "in case" is what this arrangement
+  exists to stop.
+- **Three dev servers at most, across every workspace.** A fourth `tools start dev-server` is
+  refused, and the refusal names the three workspaces holding one and when each lease ends. Do
+  not stop another workspace's dev server to take its place, and do not retry in a loop: say in
+  your report that you could not get one, and why, and carry on with whatever does not need it.
+
+Nothing is lost if you forget: every tool is leased, and the lease is what ends it. But until it
+runs out, the node is carrying that tool for nobody - and every other workspace on this node is
+carrying the consequence.
+
+## `dev-server` still works
+
+Skills written for the all-in-one workspace say `dev-server status`, `dev-server --api URL`,
+`dev-server logs`, `dev-server restart`. They all work here: `dev-server` hands each verb to
+`tools`, so you do not have to know which kind of workspace you are in. `dev-server start`
+attaches the tool and `dev-server stop` releases it.
+
+The one instruction that does *not* carry over is "never start a second dev server". That was
+about two webpacks in one container with a 5 GB ceiling. Here the dev server has a pod to itself
+and there is only ever one of it, because attaching a tool that is already attached renews its
+lease instead of starting another.
+{{/if}}

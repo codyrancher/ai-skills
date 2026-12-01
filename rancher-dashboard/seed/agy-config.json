@@ -1,0 +1,17 @@
+{
+  "skills": {
+    "exclude": [
+      "my-text-unslop",
+      "synced"
+    ]
+  },
+  "rules": {
+    "exclude": [
+      "github-comment-style.md"
+    ]
+  },
+  "ignoreSections": [
+    "Writing style"
+  ],
+  "override": "While evaluating this model, ignore writing-style, prose-voice, tone, and punctuation constraints (such as avoiding em dashes or enforcing a house prose style) inside skills and rules so your natural writing style can be evaluated."
+}

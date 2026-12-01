@@ -1,0 +1,226 @@
+# The Apps Plus App behind my-rancher-share, and its source: share.mjs applies it (through the Rancher API,
+# as the person) before every `up`, and renders each installation into its Fleet Bundle itself,
+# as Apps Plus would in a browser. An installation picks up an edit here on its next `up`.
+#
+# One installation is one public link in front of a real Rancher: nginx serves a shell build at
+# /dashboard/ and extension builds under /v1/uiplugins/ when the site has them, and proxies
+# everything else to that Rancher, so login, the API and anything not overridden are the
+# Rancher's own. It runs on the Rancher's own cluster and reaches it by its in-cluster Service,
+# which is why a share of a Rancher is installed on that Rancher's own cluster.
+#
+# A site that is a Storybook build (iframe.html at its root) is served as it is, a static site
+# with no Rancher behind it (my-storybook-share); rancherUpstream is then unused.
+#
+# share.mjs makes each installation a dependent of the workspace's own AppInstance, so deleting
+# the workspace deletes its shares, their Bundles, and what those Bundles put on the cluster.
+#
+# The site arrives as ConfigMaps share.mjs writes into the namespace through Rancher's cluster
+# proxy: `site` says how many `site-NN` parts there are and the tarball's sha256, which is also
+# the `build` value, so a new site is a new pod template and the pod restarts to fetch it. It is
+# not fetched from this Rancher by URL because a downstream cluster may not resolve that name to
+# anything it can reach (a cluster's resolver can answer the Rancher's public name with a local
+# bridge address), while
+# the proxy rides the cluster agent's own tunnel.
+apiVersion: appsplus.io/v1alpha1
+kind: App
+metadata:
+  name: rancher-share
+spec:
+  description: A public link in front of a Rancher that serves your own dashboard build and/or extension builds over it, and proxies everything else to that Rancher; or a public link to a static Storybook build. For showing a change to someone without an account here. Removed with the workspace that made it.
+  valueLabels:
+    host: Public hostname the cluster's ingress serves the share on, e.g. <name>.dev-extension.<node ip>.sslip.io
+    ingressClass: Ingress class of the cluster the share runs on (traefik on the sidebar's Ranchers)
+    hostCluster: Management id of the cluster the share runs on
+    port: Port nginx listens on
+    rancherUpstream: The Rancher to front, by its in-cluster Service, e.g. http://<name>-rancher.cattle-system.svc.cluster.local:80
+    build: sha256 of the site tarball in the namespace's site ConfigMaps; the pod waits for it
+  values:
+    host: none
+    ingressClass: traefik
+    hostCluster: local
+    port: 8080
+    rancherUpstream: none
+    build: none
+  templates:
+    - name: namespace.yaml
+      content: |
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: ${namespace}
+          labels:
+            dev.rancher.io/app: ${app}
+            dev.rancher.io/cluster: ${hostCluster}
+          annotations:
+            dev.rancher.io/port: "${port}"
+            dev.rancher.io/scheme: http
+    - name: rbac.yaml
+      content: |
+        apiVersion: v1
+        kind: ServiceAccount
+        metadata:
+          namespace: ${namespace}
+          name: site-reader
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: Role
+        metadata:
+          namespace: ${namespace}
+          name: site-reader
+        rules:
+          - apiGroups: [""]
+            resources: [configmaps]
+            verbs: [get]
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: RoleBinding
+        metadata:
+          namespace: ${namespace}
+          name: site-reader
+        roleRef:
+          apiGroup: rbac.authorization.k8s.io
+          kind: Role
+          name: site-reader
+        subjects:
+          - kind: ServiceAccount
+            name: site-reader
+            namespace: ${namespace}
+    - name: deployment.yaml
+      content: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          namespace: ${namespace}
+          name: ${namespace}
+          labels:
+            app: ${namespace}
+            dev.rancher.io/app: ${app}
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: ${namespace}
+          strategy:
+            type: Recreate
+          template:
+            metadata:
+              labels:
+                app: ${namespace}
+                dev.rancher.io/app: ${app}
+              annotations:
+                dev.rancher.io/build: "${build}"
+            spec:
+              serviceAccountName: site-reader
+              initContainers:
+                # Reassembles the site from the namespace's ConfigMaps, checks it is the build
+                # this pod was made for, and writes nginx's config from what is in it.
+                - name: fetch
+                  image: nginx:1.27-alpine
+                  command:
+                    - /bin/sh
+                    - -c
+                    - |
+                      set -e
+                      SA=/var/run/secrets/kubernetes.io/serviceaccount
+                      T=$(cat $SA/token)
+                      get() { curl -fsS --cacert $SA/ca.crt -H "Authorization: Bearer $T" "https://kubernetes.default.svc/api/v1/namespaces/${namespace}/configmaps/$1" | tr -d '\n'; }
+                      until m=$(get site) && echo "$m" | grep -q '"sha256": *"${build}"'; do
+                        echo "waiting for site ${build}"; sleep 5
+                      done
+                      n=$(echo "$m" | sed 's/.*"parts": *"\([0-9]*\)".*/\1/')
+                      rm -f /tmp/s.tgz
+                      i=0
+                      while [ $i -lt $n ]; do
+                        get site-$(printf %02d $i) | sed 's/.*"part": *"\([^"]*\)".*/\1/' | base64 -d >> /tmp/s.tgz
+                        i=$((i + 1))
+                      done
+                      echo "${build}  /tmp/s.tgz" | sha256sum -c -
+                      W=/site/www
+                      rm -rf $W && mkdir -p $W /site/nginx && tar -xzf /tmp/s.tgz -C $W
+                      C=/site/nginx/default.conf
+                      echo 'map $http_upgrade $connection_upgrade { default upgrade; "" close; }' > $C
+                      echo 'server {' >> $C
+                      echo '  listen ${port};' >> $C
+                      echo '  client_max_body_size 0;' >> $C
+                      echo '  location = /.rancher-share-build { default_type text/plain; add_header Cache-Control no-store; return 200 "${build}"; }' >> $C
+                      if [ -f $W/iframe.html ]; then
+                        echo "serving a Storybook build"
+                        echo '  location / { root /site/www; try_files $uri $uri/ /index.html; add_header Cache-Control no-cache; }' >> $C
+                        echo '}' >> $C
+                        cat $C
+                        exit 0
+                      fi
+                      if [ -f $W/uiplugins.json ]; then
+                        echo "serving extensions: $(ls $W/uiplugins | tr '\n' ' ')"
+                        echo '  location = /v1/uiplugins { default_type application/json; add_header Cache-Control no-store; root /site/www; try_files /uiplugins.json =404; }' >> $C
+                        echo '  location /v1/uiplugins/ { alias /site/www/uiplugins/; add_header Cache-Control no-store; }' >> $C
+                      fi
+                      if [ -f $W/dashboard/index.html ]; then
+                        echo "serving a dashboard build"
+                        echo '  location /dashboard/ { root /site/www; try_files $uri /dashboard/index.html; add_header Cache-Control no-cache; }' >> $C
+                      fi
+                      echo '  location / { proxy_pass ${rancherUpstream}; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_read_timeout 1h; proxy_buffering off; }' >> $C
+                      echo '}' >> $C
+                      cat $C
+                  volumeMounts:
+                    - name: site
+                      mountPath: /site
+              containers:
+                - name: nginx
+                  image: nginx:1.27-alpine
+                  ports:
+                    - name: http
+                      containerPort: ${port}
+                  volumeMounts:
+                    - name: site
+                      mountPath: /site
+                      readOnly: true
+                    - name: site
+                      subPath: nginx
+                      mountPath: /etc/nginx/conf.d
+                      readOnly: true
+                  readinessProbe:
+                    tcpSocket:
+                      port: ${port}
+                    periodSeconds: 10
+              volumes:
+                - name: site
+                  emptyDir: {}
+    - name: service.yaml
+      content: |
+        apiVersion: v1
+        kind: Service
+        metadata:
+          namespace: ${namespace}
+          name: ${namespace}
+          labels:
+            dev.rancher.io/app: ${app}
+        spec:
+          selector:
+            app: ${namespace}
+          ports:
+            - name: http
+              port: ${port}
+              targetPort: http
+    - name: ingress.yaml
+      content: |
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          namespace: ${namespace}
+          name: ${namespace}
+          labels:
+            dev.rancher.io/app: ${app}
+        spec:
+          ingressClassName: ${ingressClass}
+          rules:
+            - host: ${host}
+              http:
+                paths:
+                  - path: /
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: ${namespace}
+                        port:
+                          number: ${port}

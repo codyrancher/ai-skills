@@ -1,0 +1,7 @@
+[
+  {
+    "job": "^e2e-test \\(.*@extensions",
+    "assertion": "col-badge-state-formatter.*Active|Should install Kubewarden",
+    "note": "Kubewarden extension install: the rancher-extensions repo (github.com/rancher/ui-plugin-charts) is still Downloading after a minute while the badge wait is 10s. Rancher's server-side git clone, not the PR. Failed 5 of 12 master pushes on 2026-11-18."
+  }
+]

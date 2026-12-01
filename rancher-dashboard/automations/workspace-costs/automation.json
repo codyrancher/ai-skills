@@ -1,0 +1,22 @@
+{
+  "name": "workspace-costs",
+  "description": "Updates the Costs note table with each workspace's Claude, Agy, and total spend.",
+  "action": "script",
+  "timeoutSec": 60,
+  "enabled": false,
+  "tz": "UTC",
+  "triggers": [
+    {
+      "type": "event",
+      "event": {
+        "source": "workspace",
+        "names": [
+          "workspace.cost-update"
+        ],
+        "repos": [],
+        "authors": [],
+        "condition": ""
+      }
+    }
+  ]
+}

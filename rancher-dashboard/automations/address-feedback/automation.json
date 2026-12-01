@@ -1,0 +1,25 @@
+{
+  "name": "address-feedback",
+  "description": "Addresses requested changes on your pull requests in their workspace.",
+  "action": "script",
+  "timeoutSec": 1800,
+  "enabled": false,
+  "tz": "UTC",
+  "triggers": [
+    {
+      "type": "manual"
+    },
+    {
+      "type": "event",
+      "event": {
+        "source": "github",
+        "names": [
+          "pr.reviewed"
+        ],
+        "repos": [],
+        "authors": [],
+        "condition": "p.roles.author\np.review.state === 'changes_requested'\nworkspace"
+      }
+    }
+  ]
+}

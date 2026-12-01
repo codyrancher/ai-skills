@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// The in-cluster API's everyday calls, without reading its OpenAPI first (65 fetches of openapi.json, about
+// 110 KB each, across 40 conversations, to find the same few routes). Prints JSON, for jq.
+//
+//   harness pr <n> [field...]    the PR as the harness holds it - only the fields named, of meta, commits,
+//                                files, reviewComments, discussion, reviews, threads, localComments,
+//                                replyDrafts, run, viewer. files carry the patches and are most of it.
+//   harness pr <n> ci            its CI as a verdict: each red check's failing assertion, and the known flake
+//                                it is, if one (rerun with: harness pr <n> rerun [--flakes])
+//   harness pr <n> scope         whether anything changed since the last review
+//   harness flakes               the known flaky tests
+//   harness lab                  the lab before you try it: the VPN, the shared instances (Harvesters, Ranchers)
+//                                and whether each answers now - `tools vpn` asks the person to log in when it is down
+//   harness routes [word]        every route, one line each - method, path, summary - filtered by a word
+//
+// --repo owner/name for a PR in another repository; the workspace's own is the default.
+import process from 'node:process'
+
+const args = process.argv.slice(2)
+const api = process.env.CLAUDE_HARNESS_API || process.env.HARNESS_API
+
+if (!api) {
+  console.error('CLAUDE_HARNESS_API is not set. In a non-interactive shell: set -a; . /workspace/.env; set +a')
+  process.exit(2)
+}
+const at = args.indexOf('--repo')
+const repo = at >= 0 ? args.splice(at, 2)[1] : ''
+const q = (params) => {
+  const s = new URLSearchParams({ ...(repo ? { repo } : {}), ...params }).toString()
+
+  return s ? `?${ s }` : ''
+}
+
+async function call(method, path, body) {
+  const res = await fetch(`${ api }${ path }`, {
+    method, ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+  })
+  const text = await res.text()
+
+  if (!res.ok) {
+    console.error(`${ method } ${ path.split('?')[0] } answered ${ res.status }: ${ text.slice(0, 300) }`)
+    process.exit(1)
+  }
+
+  return text
+}
+
+const [what, n, ...rest] = args
+
+if (what === 'pr' && /^\d+$/.test(n || '')) {
+  if (rest[0] === 'ci') {
+    console.log(await call('GET', `/my-work/pr/${ n }/ci/verdict${ q({}) }`))
+  } else if (rest[0] === 'rerun') {
+    console.log(await call('POST', `/my-work/pr/${ n }/ci/rerun${ q({}) }`, { flakesOnly: rest.includes('--flakes') }))
+  } else if (rest[0] === 'scope') {
+    console.log(await call('GET', `/my-work/pr/${ n }/review-scope${ q({}) }`))
+  } else {
+    console.log(await call('GET', `/my-work/pr/${ n }${ q(rest.length ? { fields: rest.join(',') } : {}) }`))
+  }
+} else if (what === 'lab') {
+  console.log(await call('GET', '/lab'))
+} else if (what === 'flakes') {
+  console.log(await call('GET', '/ci/flakes'))
+} else if (what === 'routes') {
+  const spec = JSON.parse(await call('GET', '/openapi.json'))
+  const word = (n || '').toLowerCase()
+
+  for (const [p, ops] of Object.entries(spec.paths || {})) {
+    for (const [method, op] of Object.entries(ops)) {
+      if (method === 'parameters') {
+        continue
+      }
+      const line = `${ method.toUpperCase().padEnd(6) } ${ p }  ${ String(op.summary || '').split('. ')[0] }`
+
+      if (!word || line.toLowerCase().includes(word)) {
+        console.log(line)
+      }
+    }
+  }
+} else {
+  console.error('usage: harness pr <n> [field...|ci|rerun [--flakes]|scope] [--repo owner/name] | harness flakes | harness lab | harness routes [word]')
+  process.exit(2)
+}

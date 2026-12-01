@@ -1,0 +1,25 @@
+{
+  "name": "fix-when-assigned",
+  "description": "Starts a workspace and fix conversation when an issue is assigned to you.",
+  "action": "script",
+  "timeoutSec": 1800,
+  "enabled": false,
+  "tz": "UTC",
+  "triggers": [
+    {
+      "type": "manual"
+    },
+    {
+      "type": "event",
+      "event": {
+        "source": "github",
+        "names": [
+          "issue.assigned"
+        ],
+        "repos": [],
+        "authors": [],
+        "condition": "p.kind === 'issue'\np.state === 'open'\np.roles.assignee\n!workspace"
+      }
+    }
+  ]
+}
