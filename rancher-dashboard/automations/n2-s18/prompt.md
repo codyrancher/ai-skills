@@ -1,0 +1,1 @@
+S18 automation prompt. Reply with exactly: s18-mxs5i7nx
